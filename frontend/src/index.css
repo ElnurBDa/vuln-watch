@@ -1,0 +1,38 @@
+:root {
+  color-scheme: dark;
+  --bg: #0a0a0f;
+  --fg: #e4e4e7;
+  --muted: #a1a1aa;
+  --accent: #00d4ff;
+  --warning: #f59e0b;
+  --critical: #ef4444;
+  --ok: #10b981;
+  /* Severity / finding / scan label colors: single source in src/theme/severityStatus.ts */
+  font-family: Inter, system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+}
+
+code,
+.mono {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+}
+
+h1,
+h2,
+h3 {
+  font-family: Syne, Inter, sans-serif;
+}
+
+a {
+  color: var(--accent);
+}

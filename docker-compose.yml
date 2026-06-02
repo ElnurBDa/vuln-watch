@@ -1,0 +1,152 @@
+# Full reset: docker compose down -v && docker compose up --build -d
+# First-time DB: ensure the `seed` service completes (check: docker compose logs seed), then log in.
+
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:-admin}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:-changeme}
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "mongosh",
+          "--quiet",
+          "--username",
+          "${MONGO_ROOT_USER:-admin}",
+          "--password",
+          "${MONGO_ROOT_PASSWORD:-changeme}",
+          "--authenticationDatabase",
+          "admin",
+          "--eval",
+          "db.adminCommand('ping')",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    environment:
+      # Empty REDIS_PASSWORD = unauthenticated mode (matches old behaviour).
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    # When REDIS_PASSWORD is set, start with --requirepass; otherwise plain.
+    command:
+      - sh
+      - -c
+      - 'if [ -n "$$REDIS_PASSWORD" ]; then exec redis-server --requirepass "$$REDIS_PASSWORD"; else exec redis-server; fi'
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - 'if [ -n "$$REDIS_PASSWORD" ]; then redis-cli -a "$$REDIS_PASSWORD" --no-auth-warning ping; else redis-cli ping; fi'
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    working_dir: /app
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "8000:8000"
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')\"",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    working_dir: /app
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # Per-container ARQ concurrency. Prefer scaling containers first; keep this low for heavy scans.
+      WORKER_MAX_JOBS: ${WORKER_MAX_JOBS:-1}
+      # NFR P-12: share Trivy's vulnerability DB cache across all worker replicas.
+      # Without this, every worker pays ~15–20s of DB download on its first scan
+      # of the day and SBOM-step SLA becomes a coin flip.
+      TRIVY_CACHE_DIR: /trivy-cache
+    command: ["arq", "app.worker.WorkerSettings"]
+    volumes:
+      - trivy_cache:/trivy-cache
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mongo-bootstrap:
+        condition: service_completed_successfully
+
+  # NFR S-02 — provision per-actor Mongo users with collection-level grants.
+  # Idempotent: re-running on every `compose up` is fine (script uses
+  # update-or-create). Skips actors whose password env is empty.
+  mongo-bootstrap:
+    image: mongo:7
+    env_file: .env
+    environment:
+      MONGO_DB_NAME: ${MONGO_DB_NAME:-vulnwatch}
+    depends_on:
+      mongo:
+        condition: service_healthy
+    volumes:
+      - ./scripts/bootstrap_mongo_users.js:/scripts/bootstrap_mongo_users.js:ro
+    entrypoint:
+      - sh
+      - -c
+      - >
+        mongosh
+        "mongodb://$$MONGO_ROOT_USER:$$MONGO_ROOT_PASSWORD@mongo:27017/admin?authSource=admin"
+        --quiet --eval "DB_NAME = '$$MONGO_DB_NAME'"
+        --file /scripts/bootstrap_mongo_users.js
+    restart: "no"
+
+  seed:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    working_dir: /app
+    env_file: .env
+    command: ["python", "-m", "app.seed"]
+    depends_on:
+      mongo:
+        condition: service_healthy
+      mongo-bootstrap:
+        condition: service_completed_successfully
+    restart: "no"
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  mongo_data:
+  trivy_cache:

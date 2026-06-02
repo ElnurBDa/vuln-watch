@@ -1,0 +1,131 @@
+name: "VulnWatch pre-merge gate"
+description: >-
+  Trigger a VulnWatch scan, wait for the verdict, comment on the PR,
+  and fail the job if the policy is violated. Phase B counterpart to
+  the `vulnwatch ci` CLI.
+
+inputs:
+  server:
+    description: "Base URL of the VulnWatch backend, e.g. https://vulnwatch.example.com"
+    required: true
+  project:
+    description: "VulnWatch project ID (the 24-char Mongo ObjectId)"
+    required: true
+  token:
+    description: "VulnWatch project token (pt_...). Mint via the project's UI."
+    required: true
+  min-severity:
+    description: "Block if any open finding meets/exceeds this severity (critical|high|medium|low)"
+    required: false
+    default: "high"
+  min-risk-score:
+    description: "Block if any open finding's composite risk_score >= this. 0 disables."
+    required: false
+    default: "0"
+  block-on-kev:
+    description: "Block if any open finding is on the CISA KEV list (true|false)"
+    required: false
+    default: "true"
+  wait-timeout:
+    description: "Seconds to wait for the scan to reach a terminal state"
+    required: false
+    default: "1800"
+  comment-on-pr:
+    description: "Post a Markdown summary comment on the PR (true|false)"
+    required: false
+    default: "true"
+  github-token:
+    description: "GitHub token used to post the PR comment. Default: github.token"
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  blocked:
+    description: "true if the verdict was BLOCKED, false otherwise"
+    value: ${{ steps.run.outputs.blocked }}
+  verdict-json:
+    description: "Path to the JSON verdict file"
+    value: ${{ steps.run.outputs.verdict-json }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+
+    - name: Install vulnwatch-cli
+      shell: bash
+      run: |
+        # Install from this repo's `cli/` so the action stays in sync with
+        # the rest of the codebase. When the CLI is published to PyPI,
+        # swap this for `pip install vulnwatch-cli==<version>`.
+        pip install --quiet "${{ github.action_path }}/../../../cli"
+
+    - name: Run pre-merge gate
+      id: run
+      shell: bash
+      env:
+        VULNWATCH_SERVER:  ${{ inputs.server }}
+        VULNWATCH_PROJECT: ${{ inputs.project }}
+        VULNWATCH_TOKEN:   ${{ inputs.token }}
+      run: |
+        set +e
+        vulnwatch ci \
+          --ref            "$GITHUB_SHA" \
+          --min-severity   "${{ inputs.min-severity }}" \
+          --min-risk-score "${{ inputs.min-risk-score }}" \
+          $( [ "${{ inputs.block-on-kev }}" = "false" ] && echo "--no-block-on-kev" || echo "--block-on-kev" ) \
+          --wait-timeout   "${{ inputs.wait-timeout }}" \
+          --format json > "${RUNNER_TEMP}/verdict.json"
+        rc=$?
+        echo "verdict-json=${RUNNER_TEMP}/verdict.json" >> "$GITHUB_OUTPUT"
+        if [ "$rc" -eq 1 ]; then
+          echo "blocked=true"  >> "$GITHUB_OUTPUT"
+        else
+          echo "blocked=false" >> "$GITHUB_OUTPUT"
+        fi
+        # Re-emit a human-readable summary in the job log.
+        vulnwatch ci \
+          --ref            "$GITHUB_SHA" \
+          --min-severity   "${{ inputs.min-severity }}" \
+          --min-risk-score "${{ inputs.min-risk-score }}" \
+          $( [ "${{ inputs.block-on-kev }}" = "false" ] && echo "--no-block-on-kev" || echo "--block-on-kev" ) \
+          --wait-timeout   "${{ inputs.wait-timeout }}" \
+          --format text || true
+        # Preserve the CLI's exit code for the final step.
+        echo "$rc" > "${RUNNER_TEMP}/cli-exit"
+
+    - name: Render PR comment
+      if: ${{ inputs.comment-on-pr == 'true' && github.event_name == 'pull_request' }}
+      shell: bash
+      run: |
+        vulnwatch pr-comment --input "${RUNNER_TEMP}/verdict.json" > "${RUNNER_TEMP}/comment.md"
+        cat "${RUNNER_TEMP}/comment.md"
+
+    - name: Post PR comment
+      if: ${{ inputs.comment-on-pr == 'true' && github.event_name == 'pull_request' }}
+      uses: actions/github-script@v7
+      env:
+        BODY_FILE: ${{ runner.temp }}/comment.md
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          const fs = require('fs');
+          const body = fs.readFileSync(process.env.BODY_FILE, 'utf8');
+          await github.rest.issues.createComment({
+            owner: context.repo.owner,
+            repo:  context.repo.repo,
+            issue_number: context.issue.number,
+            body,
+          });
+
+    - name: Propagate CLI exit code
+      shell: bash
+      run: |
+        rc=$(cat "${RUNNER_TEMP}/cli-exit")
+        if [ "$rc" -ne 0 ]; then
+          echo "::error::VulnWatch pre-merge gate failed (exit $rc)"
+          exit "$rc"
+        fi

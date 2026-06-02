@@ -1,0 +1,20 @@
+[project]
+name = "vulnwatch-mcp"
+version = "0.1.0"
+description = "MCP server exposing the VulnWatch API as authenticated tools."
+requires-python = ">=3.11"
+dependencies = [
+  "mcp>=1.2.0",
+  "httpx>=0.27",
+  "python-dotenv>=1.0",
+]
+
+[project.scripts]
+vulnwatch-mcp = "vulnwatch_mcp.__main__:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["vulnwatch_mcp"]

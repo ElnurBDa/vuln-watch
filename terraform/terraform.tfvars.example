@@ -1,0 +1,30 @@
+# Copy to terraform.tfvars and edit.
+
+location            = "westeurope"          # documentation only — location is taken from the existing RG
+resource_group_name = "SRE-Test"            # MUST already exist; you must have Contributor here
+vm_name             = "vulnwatch-vm"
+
+# Standard_B2s = 2 vCPU / 4 GB RAM (minimal). If frontend/backend builds OOM,
+# bump to Standard_B2ms (2 vCPU / 8 GB) — same vCPU class, ~2× cost.
+vm_size         = "Standard_B2s"
+os_disk_size_gb = 64
+
+admin_username       = "azureuser"
+ssh_public_key_path  = "~/.ssh/id_rsa.pub"
+ssh_private_key_path = "~/.ssh/id_rsa"
+
+# DNS A-record target (set this manually in your DNS provider after apply).
+domain = "vulnwatch.elnubda.com"
+
+# Local path to the VulnWatch repo, uploaded to the VM via rsync.
+# Default "../" assumes Terraform is run from the repo's terraform/ subdir.
+repo_local_path = "../"
+
+# Lock SSH down to your /32 once you've confirmed the VM works:
+#   ssh_source_cidr = "203.0.113.42/32"
+ssh_source_cidr = "*"
+
+# Google Gemini API key — written into /opt/vulnwatch/.env as GOOGLE_API_KEY.
+# DO NOT COMMIT. Prefer passing via environment so the secret never lands here:
+#     TF_VAR_gemini_api_key=AIza... terraform apply
+# gemini_api_key = ""
